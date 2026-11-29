@@ -204,10 +204,11 @@ def login_view(request):
         if form.is_valid():
             username = form.cleaned_data['username'].strip()
             password = form.cleaned_data['password']
-            if '@' in username:
+            user_match = User.objects.filter(username__iexact=username).first()
+            if not user_match and '@' in username:
                 user_match = User.objects.filter(email__iexact=username).first()
-                if user_match:
-                    username = user_match.username
+            if user_match:
+                username = user_match.username
             user = authenticate(request, username=username, password=password)
             if user is not None:
                 login(request, user)

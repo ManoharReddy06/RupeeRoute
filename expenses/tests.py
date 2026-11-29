@@ -1733,3 +1733,81 @@ class NotificationTests(TestCase):
         self.assertNotContains(mark_resp, 'id="notifUnreadDot"')
 
 
+class MobileResponsivenessTests(TestCase):
+    def setUp(self):
+        self.client = Client()
+        self.user = User.objects.create_user(username='mobile_user', password='password123')
+        UserProfile.objects.create(user=self.user, full_name='Mobile User', age=25, is_profile_setup=True)
+        self.client.login(username='mobile_user', password='password123')
+
+    def test_mobile_drawer_markup_and_viewport_rendered_across_pages(self):
+        """Authenticated pages include viewport meta and mobile off-canvas sidebar controls."""
+        for url_name in ('analytics', 'home', 'room_tracker', 'lend_borrow', 'create_viewer'):
+            resp = self.client.get(reverse(url_name))
+            self.assertEqual(resp.status_code, 200)
+            self.assertContains(resp, '<meta name="viewport" content="width=device-width, initial-scale=1.0">')
+            self.assertContains(resp, 'id="mobileSidebarToggle"')
+            self.assertContains(resp, 'id="mobileSidebarClose"')
+            self.assertContains(resp, 'id="sidebarBackdrop"')
+            self.assertContains(resp, 'id="appSidebar"')
+
+
+class PersistenceAndAuthFixTests(TestCase):
+    def test_case_insensitive_username_login(self):
+        """User registered with mixed case can log in with lowercase username."""
+        reg_resp = self.client.post(reverse('register'), {
+            'username': 'MixedCaseUser',
+            'email': 'mixed@example.com',
+            'password': 'safePassword123',
+            'confirm_password': 'safePassword123',
+        }, follow=True)
+        self.assertEqual(reg_resp.status_code, 200)
+        self.client.logout()
+
+        login_resp = self.client.post(reverse('login'), {
+            'username': 'mixedcaseuser',
+            'password': 'safePassword123',
+        }, follow=True)
+        self.assertEqual(login_resp.status_code, 200)
+        self.assertTrue(login_resp.context['user'].is_authenticated)
+        self.assertEqual(login_resp.context['user'].username, 'MixedCaseUser')
+
+    def test_ensure_initial_users_only_seeds_empty_db(self):
+        """ensure_initial_users creates admin only when zero users exist."""
+        from django.core.management import call_command
+
+        self.assertEqual(User.objects.count(), 0)
+        call_command('ensure_initial_users')
+        self.assertTrue(User.objects.filter(username='admin', is_superuser=True).exists())
+
+        # Once a user exists, running again does not overwrite passwords or recreate deleted admin
+        User.objects.all().delete()
+        existing = User.objects.create_user(username='liveuser', password='secret123')
+        call_command('ensure_initial_users')
+        self.assertFalse(User.objects.filter(username='admin').exists())
+        self.assertTrue(User.objects.filter(pk=existing.pk).exists())
+
+    def test_build_databases_config_sqlite_and_postgres(self):
+        """DATABASE_URL configures PostgreSQL, while empty DATABASE_URL falls back to SQLite."""
+        from pathlib import Path
+        from room_expense_project.settings import build_databases_config
+
+        sqlite_cfg = build_databases_config(Path('/tmp/app'), '')['default']
+        self.assertEqual(sqlite_cfg['ENGINE'], 'django.db.backends.sqlite3')
+
+        internal_pg = build_databases_config(
+            Path('/tmp/app'),
+            'postgresql://user:pass@dpg-12345-a/rupeeroute',
+        )['default']
+        self.assertEqual(internal_pg['ENGINE'], 'django.db.backends.postgresql')
+        self.assertEqual(internal_pg['CONN_MAX_AGE'], 600)
+        self.assertTrue(internal_pg['CONN_HEALTH_CHECKS'])
+
+        external_pg = build_databases_config(
+            Path('/tmp/app'),
+            'postgresql://user:pass@dpg-12345-a.oregon-postgres.render.com/rupeeroute',
+        )['default']
+        self.assertEqual(external_pg['ENGINE'], 'django.db.backends.postgresql')
+        self.assertEqual(external_pg['OPTIONS'].get('sslmode'), 'require')
+
+

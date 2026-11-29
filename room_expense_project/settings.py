@@ -13,6 +13,8 @@ https://docs.djangoproject.com/en/6.1/ref/settings/
 import os
 import importlib.util
 from pathlib import Path
+from urllib.parse import urlparse
+import dj_database_url
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -90,15 +92,33 @@ WSGI_APPLICATION = 'room_expense_project.wsgi.application'
 # Database
 # https://docs.djangoproject.com/en/6.1/ref/settings/#databases
 
-DATABASES = {
-    'default': {
-        'ENGINE': 'django.db.backends.sqlite3',
-        'NAME': BASE_DIR / 'db.sqlite3',
-        'OPTIONS': {
-            'timeout': 20,
-        },
-    }
-}
+def build_databases_config(base_dir, database_url=''):
+    """Return PostgreSQL config when DATABASE_URL is provided, else local SQLite."""
+    url = (database_url or '').strip()
+    if not url:
+        return {
+            'default': {
+                'ENGINE': 'django.db.backends.sqlite3',
+                'NAME': base_dir / 'db.sqlite3',
+                'OPTIONS': {
+                    'timeout': 20,
+                },
+            }
+        }
+
+    db_config = dj_database_url.parse(
+        url,
+        conn_max_age=600,
+        conn_health_checks=True,
+    )
+    parsed_host = urlparse(url).hostname or ''
+    if parsed_host.endswith('.render.com'):
+        db_config.setdefault('OPTIONS', {})
+        db_config['OPTIONS'].setdefault('sslmode', 'require')
+    return {'default': db_config}
+
+
+DATABASES = build_databases_config(BASE_DIR, os.environ.get('DATABASE_URL', ''))
 
 
 # Password validation
