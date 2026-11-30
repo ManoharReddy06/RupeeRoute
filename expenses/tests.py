@@ -1810,4 +1810,161 @@ class PersistenceAndAuthFixTests(TestCase):
         self.assertEqual(external_pg['ENGINE'], 'django.db.backends.postgresql')
         self.assertEqual(external_pg['OPTIONS'].get('sslmode'), 'require')
 
+    def test_build_databases_config_neon_pooler_direct_and_source(self):
+        """Neon URLs enforce sslmode, pooler disables prepared statements, and direct/source URLs route properly."""
+        from pathlib import Path
+        from room_expense_project.settings import build_databases_config
+
+        pooled = build_databases_config(
+            Path('/tmp/app'),
+            'postgresql://neondb_owner:pw@ep-cool-123-pooler.ap-southeast-1.aws.neon.tech/neondb',
+            direct_database_url='postgresql://neondb_owner:pw@ep-cool-123.ap-southeast-1.aws.neon.tech/neondb',
+            source_database_url='postgresql://old_user:pw@dpg-old-a.oregon-postgres.render.com/olddb',
+            argv=['manage.py', 'runserver'],
+        )
+        self.assertIn('-pooler.', pooled['default']['HOST'])
+        self.assertEqual(pooled['default']['OPTIONS'].get('sslmode'), 'require')
+        self.assertIsNone(pooled['default']['OPTIONS'].get('prepare_threshold'))
+        self.assertTrue(pooled['default']['DISABLE_SERVER_SIDE_CURSORS'])
+        self.assertIn('source', pooled)
+        self.assertEqual(pooled['source']['OPTIONS'].get('sslmode'), 'require')
+
+        direct_for_migrate = build_databases_config(
+            Path('/tmp/app'),
+            'postgresql://neondb_owner:pw@ep-cool-123-pooler.ap-southeast-1.aws.neon.tech/neondb',
+            direct_database_url='postgresql://neondb_owner:pw@ep-cool-123.ap-southeast-1.aws.neon.tech/neondb',
+            argv=['manage.py', 'migrate'],
+        )
+        self.assertNotIn('-pooler.', direct_for_migrate['default']['HOST'])
+        self.assertEqual(direct_for_migrate['default']['OPTIONS'].get('sslmode'), 'require')
+        self.assertNotIn('prepare_threshold', direct_for_migrate['default']['OPTIONS'])
+
+
+class SourceDbCopyTests(TestCase):
+    def test_copy_db_from_source_migrates_all_data_once(self):
+        """copy_db_from_source copies users, profiles, expenses, groups, loans, and notifications once."""
+        import os
+        import subprocess
+        import sys
+        import tempfile
+        from pathlib import Path
+        from django.conf import settings
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            src_db = (tmp_root / 'source.sqlite3').as_posix()
+            dst_db = (tmp_root / 'target.sqlite3').as_posix()
+
+            env = os.environ.copy()
+            env['DATABASE_URL'] = f'sqlite:///{dst_db}'
+            env['SOURCE_DATABASE_URL'] = f'sqlite:///{src_db}'
+
+            # 1. Migrate both databases
+            for db_alias in ('source', 'default'):
+                res = subprocess.run(
+                    [sys.executable, 'manage.py', 'migrate', '--database', db_alias, '--verbosity', '0'],
+                    cwd=str(settings.BASE_DIR),
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(res.returncode, 0, res.stderr)
+
+            # 2. Populate source DB + seed placeholder admin on empty target DB
+            seed_script = """
+import datetime
+from decimal import Decimal
+from django.contrib.auth.models import User
+from django.core.management import call_command
+from expenses.models import (
+    LoanRecord, Notification, PersonalExpense, SharedExpense,
+    SharingGroup, SharingGroupMembership, UserProfile,
+)
+
+src_user = User.objects.db_manager('source').create_user(
+    username='neon_user', email='neon@example.com', password='NeonPass@123'
+)
+src_mate = User.objects.db_manager('source').create_user(
+    username='neon_mate', password='MatePass@123'
+)
+UserProfile.objects.using('source').create(user=src_user, full_name='Neon User', age=25, is_profile_setup=True)
+UserProfile.objects.using('source').create(user=src_mate, full_name='Neon Mate', age=24, is_profile_setup=True)
+PersonalExpense.objects.using('source').create(
+    user=src_user, date=datetime.date(2026, 11, 20),
+    description='Airport Cab', category='Travel', amount=Decimal('650.00')
+)
+grp = SharingGroup.objects.using('source').create(
+    group_type='room', name='Neon Flat', passkey='ROOM-NEON',
+    total_members=2, creator=src_user, is_active=True
+)
+SharingGroupMembership.objects.using('source').create(group=grp, user=src_user, role='creator')
+SharingGroupMembership.objects.using('source').create(group=grp, user=src_mate, role='member')
+bill = SharedExpense.objects.using('source').create(
+    group=grp, paid_by=src_user, date=datetime.date(2026, 11, 21),
+    description='Internet', category='Utilities', amount=Decimal('1000.00'), created_by=src_user
+)
+bill.split_members.add(src_user, src_mate)
+LoanRecord.objects.using('source').create(
+    user=src_user, transaction_type='given', person_name='Neon Mate',
+    amount=Decimal('2000.00'), given_date=datetime.date(2026, 11, 15)
+)
+Notification.objects.using('source').create(
+    recipient=src_mate, actor=src_user, group=grp, action_type='added',
+    message='Added Internet', target_url=f'/room-tracker/?mode=room#room-exp-{bill.id}'
+)
+
+call_command('ensure_initial_users')
+assert User.objects.using('default').count() == 1
+"""
+            res_seed = subprocess.run(
+                [sys.executable, 'manage.py', 'shell', '-c', seed_script],
+                cwd=str(settings.BASE_DIR),
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_seed.returncode, 0, res_seed.stderr)
+
+            # 3. Run copy_db_from_source twice (second run must skip safely)
+            for _ in range(2):
+                res_copy = subprocess.run(
+                    [sys.executable, 'manage.py', 'copy_db_from_source'],
+                    cwd=str(settings.BASE_DIR),
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(res_copy.returncode, 0, res_copy.stderr)
+
+            # 4. Verify copied rows, password, M2M split_members, and new insert afterward
+            verify_script = """
+import datetime
+from decimal import Decimal
+from django.contrib.auth.models import User
+from expenses.models import LoanRecord, Notification, PersonalExpense, SharedExpense
+
+u = User.objects.using('default').get(username='neon_user')
+assert u.check_password('NeonPass@123')
+assert not User.objects.using('default').filter(username='admin').exists()
+assert PersonalExpense.objects.using('default').get().description == 'Airport Cab'
+assert SharedExpense.objects.using('default').get().split_members.count() == 2
+assert LoanRecord.objects.using('default').get().amount == Decimal('2000.00')
+assert Notification.objects.using('default').get().message == 'Added Internet'
+PersonalExpense.objects.using('default').create(
+    user=u, date=datetime.date(2026, 11, 22),
+    description='Coffee', category='Food', amount=Decimal('80.00')
+)
+assert PersonalExpense.objects.using('default').count() == 2
+print('VERIFIED_COPY_OK')
+"""
+            res_verify = subprocess.run(
+                [sys.executable, 'manage.py', 'shell', '-c', verify_script],
+                cwd=str(settings.BASE_DIR),
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_verify.returncode, 0, res_verify.stderr)
+            self.assertIn('VERIFIED_COPY_OK', res_verify.stdout)
+
 

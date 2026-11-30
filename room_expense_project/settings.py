@@ -11,6 +11,7 @@ https://docs.djangoproject.com/en/6.1/ref/settings/
 """
 
 import os
+import sys
 import importlib.util
 from pathlib import Path
 from urllib.parse import urlparse
@@ -92,11 +93,46 @@ WSGI_APPLICATION = 'room_expense_project.wsgi.application'
 # Database
 # https://docs.djangoproject.com/en/6.1/ref/settings/#databases
 
-def build_databases_config(base_dir, database_url=''):
+def _parse_postgres_url(url):
+    """Parse a PostgreSQL connection URL with Render and Neon SSL/pooler safeguards."""
+    db_config = dj_database_url.parse(
+        url,
+        conn_max_age=600,
+        conn_health_checks=True,
+    )
+    parsed_host = (urlparse(url).hostname or '').lower()
+    if parsed_host.endswith('.render.com') or parsed_host.endswith('.neon.tech'):
+        db_config.setdefault('OPTIONS', {})
+        db_config['OPTIONS'].setdefault('sslmode', 'require')
+    if parsed_host.endswith('.neon.tech') and '-pooler.' in parsed_host:
+        db_config.setdefault('OPTIONS', {})
+        db_config['OPTIONS'].setdefault('prepare_threshold', None)
+        db_config['DISABLE_SERVER_SIDE_CURSORS'] = True
+    return db_config
+
+
+def build_databases_config(
+    base_dir,
+    database_url='',
+    direct_database_url='',
+    source_database_url='',
+    argv=None,
+):
     """Return PostgreSQL config when DATABASE_URL is provided, else local SQLite."""
-    url = (database_url or '').strip()
+    args = sys.argv if argv is None else argv
+    is_management_cmd = len(args) > 1 and args[1] in (
+        'migrate',
+        'makemigrations',
+        'showmigrations',
+        'dbshell',
+        'copy_db_from_source',
+        'ensure_initial_users',
+    )
+    raw_direct = (direct_database_url or '').strip()
+    url = raw_direct if (is_management_cmd and raw_direct) else (database_url or '').strip()
+
     if not url:
-        return {
+        databases = {
             'default': {
                 'ENGINE': 'django.db.backends.sqlite3',
                 'NAME': base_dir / 'db.sqlite3',
@@ -105,20 +141,22 @@ def build_databases_config(base_dir, database_url=''):
                 },
             }
         }
+    else:
+        databases = {'default': _parse_postgres_url(url)}
 
-    db_config = dj_database_url.parse(
-        url,
-        conn_max_age=600,
-        conn_health_checks=True,
-    )
-    parsed_host = urlparse(url).hostname or ''
-    if parsed_host.endswith('.render.com'):
-        db_config.setdefault('OPTIONS', {})
-        db_config['OPTIONS'].setdefault('sslmode', 'require')
-    return {'default': db_config}
+    source_url = (source_database_url or '').strip()
+    if source_url:
+        databases['source'] = _parse_postgres_url(source_url)
+
+    return databases
 
 
-DATABASES = build_databases_config(BASE_DIR, os.environ.get('DATABASE_URL', ''))
+DATABASES = build_databases_config(
+    BASE_DIR,
+    os.environ.get('DATABASE_URL', ''),
+    os.environ.get('DATABASE_DIRECT_URL', ''),
+    os.environ.get('SOURCE_DATABASE_URL', ''),
+)
 
 
 # Password validation
