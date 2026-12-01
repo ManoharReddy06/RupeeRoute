@@ -196,13 +196,13 @@
                title="Click to view detailed split breakdown for {{ member.display_name }}">
             <div class="metric-card-header">
               <span class="metric-icon">💳</span>
-              <span class="metric-label">{% if room_group.has_shared_bills %}Total Spent / Paid{% else %}Monthly Spent ({{ month_name }} {{ current_year }}){% endif %}</span>
+              <span class="metric-label">Total Spent / Paid</span>
             </div>
             <div class="metric-amount">
               ₹{{ member.monthly_spent|floatformat:2 }}
             </div>
             <div class="metric-subtext">
-              {% if room_group.has_shared_bills %}Amount paid by {{ member.display_name }}{% else %}Current month spending{% endif %}
+              Amount paid by {{ member.display_name }}
             </div>
             <span class="metric-click-hint">🔍 View Split Breakdown &rarr;</span>
           </div>
@@ -212,13 +212,13 @@
                title="Click to view detailed split breakdown for {{ member.display_name }}">
             <div class="metric-card-header">
               <span class="metric-icon">⚖️</span>
-              <span class="metric-label">{% if room_group.has_shared_bills %}Fair Share / Average{% else %}Monthly Average{% endif %}</span>
+              <span class="metric-label">Fair Share / Average</span>
             </div>
             <div class="metric-amount">
               ₹{{ member.monthly_average|floatformat:2 }}
             </div>
             <div class="metric-subtext">
-              {% if room_group.has_shared_bills %}Expected share of group bills{% else %}Average monthly spend{% endif %}
+              Expected share of group bills
             </div>
             <span class="metric-click-hint">🔍 View Split Breakdown &rarr;</span>
           </div>
@@ -1002,13 +1002,13 @@
                title="Click to view detailed split breakdown for {{ member.display_name }}">
             <div class="metric-card-header">
               <span class="metric-icon">💳</span>
-              <span class="metric-label">{% if trip_group.has_shared_bills %}Total Spent / Paid{% else %}Monthly Spent ({{ month_name }} {{ current_year }}){% endif %}</span>
+              <span class="metric-label">Total Spent / Paid</span>
             </div>
             <div class="metric-amount">
               ₹{{ member.monthly_spent|floatformat:2 }}
             </div>
             <div class="metric-subtext">
-              {% if trip_group.has_shared_bills %}Amount paid by {{ member.display_name }}{% else %}Current month spending{% endif %}
+              Amount paid by {{ member.display_name }}
             </div>
             <span class="metric-click-hint">🔍 View Split Breakdown &rarr;</span>
           </div>
@@ -1019,13 +1019,13 @@
                title="Click to view detailed split breakdown for {{ member.display_name }}">
             <div class="metric-card-header">
               <span class="metric-icon">⚖️</span>
-              <span class="metric-label">{% if trip_group.has_shared_bills %}Fair Share / Average{% else %}Monthly Average{% endif %}</span>
+              <span class="metric-label">Fair Share / Average</span>
             </div>
             <div class="metric-amount">
               ₹{{ member.monthly_average|floatformat:2 }}
             </div>
             <div class="metric-subtext">
-              {% if trip_group.has_shared_bills %}Expected share of trip bills{% else %}Average monthly spend{% endif %}
+              Expected share of trip bills
             </div>
             <span class="metric-click-hint">🔍 View Split Breakdown &rarr;</span>
           </div>

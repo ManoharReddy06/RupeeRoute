@@ -624,41 +624,9 @@ def generate_sharing_passkey(prefix='ROOM'):
 
 def get_member_stats(member_user, today=None, selected_year=None, selected_month=None):
     """
-    Computes Monthly Spent (for selected month/year) and Monthly Average (lifetime average across active months).
+    Returns display/profile metadata for a group member with zeroed sharing metrics.
+    Room/Trip sharing totals come strictly from SharedExpense (never PersonalExpense).
     """
-    if today is None:
-        today = datetime.date.today()
-
-    year_val = selected_year if selected_year is not None else today.year
-    month_val = selected_month if selected_month is not None else today.month
-
-    # Monthly Spent for current/selected month
-    if month_val > 0:
-        month_spent = PersonalExpense.objects.filter(
-            user=member_user,
-            date__year=year_val,
-            date__month=month_val
-        ).aggregate(total=Sum('amount'))['total'] or Decimal('0.00')
-    else:
-        month_spent = PersonalExpense.objects.filter(
-            user=member_user,
-            date__year=year_val
-        ).aggregate(total=Sum('amount'))['total'] or Decimal('0.00')
-
-    # Monthly Average: lifetime total / number of distinct active months
-    distinct_months = PersonalExpense.objects.filter(
-        user=member_user
-    ).values('date__year', 'date__month').distinct().count()
-
-    lifetime_total = PersonalExpense.objects.filter(
-        user=member_user
-    ).aggregate(total=Sum('amount'))['total'] or Decimal('0.00')
-
-    if distinct_months > 0:
-        monthly_avg = (lifetime_total / Decimal(distinct_months)).quantize(Decimal('0.01'))
-    else:
-        monthly_avg = month_spent
-
     profile = getattr(member_user, 'profile', None)
 
     return {
@@ -668,8 +636,8 @@ def get_member_stats(member_user, today=None, selected_year=None, selected_month
         'initials': profile.initials if profile else (member_user.username[:2].upper() if member_user.username else 'ME'),
         'avatar': profile.avatar if profile else None,
         'age': profile.age if profile else None,
-        'monthly_spent': month_spent,
-        'monthly_average': monthly_avg,
+        'monthly_spent': Decimal('0.00'),
+        'monthly_average': Decimal('0.00'),
     }
 
 

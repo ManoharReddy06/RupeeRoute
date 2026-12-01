@@ -604,7 +604,7 @@ class ViewerProfileAndPermissionsTests(TestCase):
 
         # Login as viewer
         self.client.login(username='viewerfriend', password='secretpassword')
-        response = self.client.get(reverse('home'))
+        response = self.client.get(reverse('home') + '?month=11&year=2026')
         self.assertEqual(response.status_code, 200)
 
         # Viewer sees Admin's name and expense
@@ -800,16 +800,17 @@ class SharingGroupTests(TestCase):
         self.assertTrue(group.passkey.startswith('ROOM-'))
         self.assertEqual(group.creator, self.user1)
 
-        # Verify page shows passkey, user's card, and 2 empty slots
+        # Verify page shows passkey, user's card with isolated ₹0.00 room totals, and 2 empty slots
         view_resp = self.client.get(f"{reverse('room_tracker')}?toggle=room")
         self.assertContains(view_resp, group.passkey)
         self.assertContains(view_resp, 'Manohar Anreddy')
-        self.assertContains(view_resp, '4500.00')  # monthly spent
+        self.assertNotContains(view_resp, '4500.00')
+        self.assertContains(view_resp, '₹0.00')
         self.assertContains(view_resp, 'Roommate Slot #2 (Waiting to Join)')
         self.assertContains(view_resp, 'Roommate Slot #3 (Waiting to Join)')
 
     def test_roommate_joins_using_passkey_shows_both_profile_cards(self):
-        """Roommate enters passkey, joins group, and both cards appear with Monthly Spent and Monthly Average."""
+        """Roommate joins group; both cards appear with room-only totals (personal expenses never leak)."""
         from .models import SharingGroup, SharingGroupMembership
         # 1. User 1 creates group
         group = SharingGroup.objects.create(
@@ -830,13 +831,14 @@ class SharingGroupTests(TestCase):
         self.assertEqual(join_resp.status_code, 200)
         self.assertTrue(SharingGroupMembership.objects.filter(group=group, user=self.user2).exists())
 
-        # Verify user 2 sees both cards: Manohar & Alex
+        # Verify user 2 sees both cards: Manohar & Alex without exposing personal totals
         view_resp = self.client.get(f"{reverse('room_tracker')}?toggle=room")
         self.assertContains(view_resp, 'ROOM-8888')
         self.assertContains(view_resp, 'Manohar Anreddy')
         self.assertContains(view_resp, 'Alex Roommate')
-        self.assertContains(view_resp, '4500.00')
-        self.assertContains(view_resp, '2200.00')
+        self.assertNotContains(view_resp, '4500.00')
+        self.assertNotContains(view_resp, '2200.00')
+        self.assertContains(view_resp, '₹0.00')
         # Only 1 slot remains empty (slot 3)
         self.assertContains(view_resp, 'Roommate Slot #3 (Waiting to Join)')
         self.assertNotContains(view_resp, 'Roommate Slot #2 (Waiting to Join)')
@@ -898,7 +900,7 @@ class SharingGroupTests(TestCase):
         self.assertEqual(exp.per_person_share, Decimal('2000.00'))
 
         # Check Sharing page view: Category Breakdown, History Table, and Balance Badges
-        view_resp = self.client.get(f"{reverse('room_tracker')}?mode=room")
+        view_resp = self.client.get(f"{reverse('room_tracker')}?mode=room&month=11&year=2026")
         self.assertContains(view_resp, 'Room Expense Breakdown')
         self.assertContains(view_resp, 'Shared Bills History')
         self.assertContains(view_resp, 'Flat Rent November')
@@ -973,13 +975,13 @@ class SharingGroupTests(TestCase):
         exp = SharedExpense.objects.get(group=group, description='DSL mall')
 
         # 1. User 1 views page: sees edit button
-        user1_view = self.client.get(f"{reverse('room_tracker')}?mode=room")
+        user1_view = self.client.get(f"{reverse('room_tracker')}?mode=room&month=11&year=2026")
         self.assertContains(user1_view, 'btn-edit')
         self.assertContains(user1_view, f"openEditSharedExpenseModal('room', {exp.id}")
 
         # 2. User 2 logs in: does NOT see edit button for User 1's bill
         self.client.login(username='roommate1', password='secretpassword')
-        user2_view = self.client.get(f"{reverse('room_tracker')}?mode=room")
+        user2_view = self.client.get(f"{reverse('room_tracker')}?mode=room&month=11&year=2026")
         self.assertNotContains(user2_view, f"openEditSharedExpenseModal('room', {exp.id}")
 
         # 3. User 2 attempts to edit User 1's bill -> permission denied
@@ -1064,7 +1066,7 @@ class SharingGroupTests(TestCase):
         self.assertTrue(SharedExpense.objects.filter(id=exp1.id).exists(), "Bill 1 must not be deleted by unauthorized roommate")
 
         # Verify User 2's room page: exp1 can_delete is False, exp2 can_delete is True
-        resp_user2 = self.client.get(reverse('room_tracker') + '?mode=room')
+        resp_user2 = self.client.get(reverse('room_tracker') + '?mode=room&month=11&year=2026')
         self.assertEqual(resp_user2.status_code, 200)
 
         # In context for User 2:
@@ -1401,6 +1403,47 @@ class PersonalTrackerSharedExpenseInclusionTests(TestCase):
         self.assertContains(response, 'Uppal Room Share')
         self.assertContains(response, 'of ₹3000.00')
 
+    def test_personal_expenses_never_appear_in_room_or_trip_sharing(self):
+        """Personal expenses appear in Personal Tracker total, never inside Room/Trip Sharing cards."""
+        PersonalExpense.objects.create(
+            user=self.user,
+            date=datetime.date(2026, 12, 1),
+            category='Travel',
+            description='Travel to home',
+            amount=Decimal('500.00')
+        )
+        PersonalExpense.objects.create(
+            user=self.user,
+            date=datetime.date(2026, 12, 2),
+            category='Food',
+            description='Snacks',
+            amount=Decimal('160.00')
+        )
+
+        # Month with no room shared bills (Dec 2026): Personal has ₹660, Room Sharing has ₹0.00 only
+        personal_dec = self.client.get(reverse('home') + '?month=12&year=2026')
+        self.assertEqual(personal_dec.context['total_month_spent'], Decimal('660.00'))
+
+        room_dec = self.client.get(reverse('room_tracker') + '?mode=room&month=12&year=2026')
+        self.assertEqual(room_dec.status_code, 200)
+        self.assertFalse(room_dec.context['room_group']['has_shared_bills'])
+        for m in room_dec.context['room_group']['members']:
+            self.assertEqual(m['monthly_spent'], Decimal('0.00'))
+            self.assertEqual(m['monthly_average'], Decimal('0.00'))
+        self.assertNotContains(room_dec, '660.00')
+        self.assertNotContains(room_dec, '500.00')
+        self.assertNotContains(room_dec, '160.00')
+
+        # Month with room shared bills (Nov 2026): Roommember cards show ONLY room paid/share (0/1500 & 3000/1500)
+        # while Personal Tracker still includes ₹500 personal + ₹1500 room share = ₹2000.00
+        room_nov = self.client.get(reverse('room_tracker') + '?mode=room&month=11&year=2026')
+        self.assertTrue(room_nov.context['room_group']['has_shared_bills'])
+        nov_members = {m['user'].username: m for m in room_nov.context['room_group']['members']}
+        self.assertEqual(nov_members['manohar']['monthly_spent'], Decimal('0.00'))
+        self.assertEqual(nov_members['manohar']['monthly_average'], Decimal('1500.00'))
+        self.assertEqual(nov_members['rakesh']['monthly_spent'], Decimal('3000.00'))
+        self.assertEqual(nov_members['rakesh']['monthly_average'], Decimal('1500.00'))
+
 
 class LendBorrowTrackerTests(TestCase):
     def setUp(self):
@@ -1552,10 +1595,12 @@ class RupeeRouteEnhancementsTests(TestCase):
         self.assertContains(resp, 'Money Borrow &amp; Lend')
 
         # Personal total = 2500 (personal) + 5000 (room share) + 2000 (trip share) = 9500
-        self.assertEqual(resp.context['personal_total'], Decimal('9500.00'))
-        self.assertEqual(resp.context['room_total'], Decimal('10000.00'))
-        self.assertEqual(resp.context['trip_total'], Decimal('4000.00'))
-        self.assertEqual(resp.context['total_given_expected'], Decimal('5000.00'))
+        nov_resp = self.client.get(reverse('analytics') + '?month=11&year=2026')
+        self.assertEqual(nov_resp.status_code, 200)
+        self.assertEqual(nov_resp.context['personal_total'], Decimal('9500.00'))
+        self.assertEqual(nov_resp.context['room_total'], Decimal('10000.00'))
+        self.assertEqual(nov_resp.context['trip_total'], Decimal('4000.00'))
+        self.assertEqual(nov_resp.context['total_given_expected'], Decimal('5000.00'))
 
     def test_pdf_exports_across_all_modules(self):
         """All PDF export endpoints return valid downloadable PDF bytes."""
